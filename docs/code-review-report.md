@@ -282,3 +282,24 @@ self.thumb_in_flight.remove(&(path.clone(), size)); // 对任何 outcome 都执�
 - `cargo test --lib`：**57 项全部通过**（新增 `svg_dims_fallback_is_unicode_safe`、`svg_view_raster_follows_zoom` 两项回归测试）。
 - 对 P1-1 的原始外部探针重新执行：6 个含非 ASCII 的 SVG 用例全部正常返回，原先 panic 的用例现返回 `Ok(None)`，无 panic。
 - 本轮仅修改了上述源码文件与本报告；未新增或修改其它配置。
+
+---
+
+## 7. 后续补充：画廊返回逻辑
+
+**用户反馈**：画廊模式点开图片后没有返回逻辑。
+
+**复核结论**：切换入口实际存在（右侧工具栏按钮 + 右键菜单“切换画廊”，均依赖 `gallery_dir`/`gallery_entries` 非空），但存在三点真实缺口：
+
+1. `WM_KEYDOWN` 没有处理 `VK_ESCAPE`，用户常用的 Esc 返回无效；
+2. 返回时走 `open_gallery()`，无条件把 `gallery_scroll_y` 重置为 0，从列表中段点开的图片返回后会被带回第一行；
+3. 查看模式下按钮文案“画廊”、菜单文案“切换画廊”语义模糊，不像明确的“返回”操作。
+
+**已实施**：
+
+- 新增 `NativeAppState::return_to_gallery()`：直接恢复 `gallery_mode`，保留并钳制原滚动位置，沿用已有目录扫描结果与 GPU/内存缩略图缓存，不触发重新枚举（网络目录尤其重要）；
+- `show_gallery_for_current_context()` 改为优先调用该返回方法；
+- `WM_KEYDOWN` 增加 Esc → 返回画廊（无可返回上下文时交回 `DefWindowProc`）；
+- 工具栏按钮在查看模式且存在画廊上下文时显示“返回”，右键菜单对应显示“返回画廊/查看图片”。
+
+**验证**：`cargo check --all-targets` 无警告；`cargo test --lib` 57 项全部通过。

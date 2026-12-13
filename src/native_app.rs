@@ -44,8 +44,8 @@ use windows::{
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
-                GetKeyState, ReleaseCapture, SetCapture, VK_ADD, VK_CONTROL, VK_F5, VK_LEFT,
-                VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SUBTRACT,
+                GetKeyState, ReleaseCapture, SetCapture, VK_ADD, VK_CONTROL, VK_ESCAPE, VK_F5,
+                VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SUBTRACT,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
             WindowsAndMessaging::{
@@ -870,7 +870,14 @@ impl NativeAppState {
             ToolbarItem { action: ToolbarAction::OpenDir, label: "文件夹".to_string(), enabled: true, separator_after: false },
             ToolbarItem {
                 action: ToolbarAction::ToggleGallery,
-                label: if self.gallery_mode { "查看" } else { "画廊" }.to_string(),
+                label: if self.gallery_mode {
+                    "查看"
+                } else if has_gallery {
+                    "返回"
+                } else {
+                    "画廊"
+                }
+                .to_string(),
                 enabled: has_gallery,
                 separator_after: true,
             },
@@ -1230,14 +1237,33 @@ impl NativeAppState {
         self.thumb_pending.clear();
     }
 
+    /// 从查看模式返回画廊：保留原来的滚动位置与目录扫描结果，
+    /// 不触发重新枚举（网络目录尤其重要），也不把用户带回第一行。
+    fn return_to_gallery(&mut self, hwnd: HWND) -> bool {
+        if self.gallery_mode || self.gallery_dir.is_none() {
+            return false;
+        }
+        self.gallery_mode = true;
+        self.gallery_scroll_y = self
+            .gallery_scroll_y
+            .clamp(0.0, self.max_gallery_scroll(hwnd));
+        self.bump_thumbnail_epoch();
+        self.status_text = self.gallery_status_text();
+        self.sync_window_title(hwnd);
+        self.sync_status(hwnd);
+        self.invalidate_all(hwnd);
+        true
+    }
+
     fn show_gallery_for_current_context(&mut self, hwnd: HWND) {
         if self.gallery_mode {
             self.gallery_mode = false;
             self.bump_thumbnail_epoch();
             let _ = self.sync_surface_from_state(hwnd, false);
             self.sync_window_title(hwnd);
-        } else if let Some(dir) = self.gallery_dir.clone() {
-            self.open_gallery(hwnd, dir);
+        } else {
+            // 没有画廊上下文时按钮/菜单本来就是禁用的，这里静默忽略。
+            self.return_to_gallery(hwnd);
         }
     }
 
@@ -2455,7 +2481,11 @@ impl NativeAppState {
                     MF_STRING | MF_GRAYED
                 },
                 ID_GALLERY as usize,
-                w!("切换画廊"),
+                if self.gallery_mode {
+                    w!("查看图片")
+                } else {
+                    w!("返回画廊")
+                },
             );
             let _ = AppendMenuW(
                 menu,
@@ -2990,6 +3020,12 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
                 }
                 k if k == VK_LEFT.0 => state.nav_prev(hwnd),
                 k if k == VK_RIGHT.0 => state.nav_next(hwnd),
+                // Esc：从画廊点开的图片返回画廊（保留滚动位置）
+                k if k == VK_ESCAPE.0 => {
+                    if !state.return_to_gallery(hwnd) {
+                        return DefWindowProcW(hwnd, message, wparam, lparam);
+                    }
+                }
                 k if k == VK_F5.0 => state.refresh_gallery(hwnd),
                 _ => return DefWindowProcW(hwnd, message, wparam, lparam),
             }
