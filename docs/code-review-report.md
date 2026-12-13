@@ -303,3 +303,21 @@ self.thumb_in_flight.remove(&(path.clone(), size)); // 对任何 outcome 都执�
 - 工具栏按钮在查看模式且存在画廊上下文时显示“返回”，右键菜单对应显示“返回画廊/查看图片”。
 
 **验证**：`cargo check --all-targets` 无警告；`cargo test --lib` 57 项全部通过。
+
+---
+
+## 8. 渲染架构重构与菜单现代化（本次实施）
+
+**选择方案**：采用“完整客户区 D2D + 内容裁剪 + D2D 绘制工具条/状态栏”，而不是子窗口方案。理由：所有输入/焦点/拖放事件仍由唯一主 HWND 处理，无需转发鼠标消息、无需管理子窗口生命周期；根因（GDI 与 D2D 分层、HWND 目标被拉伸覆盖整个客户区）被彻底消除。
+
+**具体改动**：
+
+1. `D2D1_HWND_RENDER_TARGET_PROPERTIES::pixelSize` 与 `Resize()` 改为整个客户区（`native_app.rs:643`、`layout_controls`）。
+2. `render()` 在 `BeginDraw` 后先清空整客户区，用 `PushAxisAlignedClip(render_rect)` 把图像/画廊内容限制在绘制区，绘制完内容后在同一帧里用 D2D 画工具条与状态栏，最后统一 `EndDraw`（`native_app.rs:2108`）。局部失效不再擦掉工具栏。
+3. 新增 `draw_chrome()`（圆角按钮、悬停高亮、DirectWrite 文本）与 `ensure_fonts()`（按 DPI 缓存 `Microsoft YaHei UI` 文本格式，`native_app.rs:2162`、`:2271`）。
+4. 删除原 GDI `paint_chrome` / `fill_rect` / `frame_rect` / `draw_text_line` / `rgb`；`WM_PAINT` 只保留 `BeginPaint`/`EndPaint` 用于验证窗口。
+5. 工具栏按钮增加悬停状态 `toolbar_hover`，`WM_MOUSEMOVE` 更新并按需重绘。
+6. 右键菜单改为自绘（`MFT_OWNERDRAW` + `WM_MEASUREITEM`/`WM_DRAWITEM`）：深色/浅色主题背景、圆角高亮、矢量单色图标、DPI 感知字体；最近文件由子菜单改为平铺 5 项；不可用项（如非位图旋转、无 ICO 时的切帧）置灰。菜单样式通过线程局部 `MENU_PAINT` 传递，避免在 `TrackPopupMenu` 嵌套循环中与 `RefCell<NativeAppState>` 冲突。
+7. `Cargo.toml` 新增 `Win32_Graphics_DirectWrite` 与 `Win32_UI_Controls` 特性。
+
+**验证**：`cargo check --all-targets` 无警告；`cargo build` 链接成功；`cargo test --lib` 57 项全部通过。

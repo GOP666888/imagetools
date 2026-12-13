@@ -22,18 +22,27 @@ use windows::{
                 },
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                D2D1_BITMAP_PROPERTIES, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                D2D1_FEATURE_LEVEL_DEFAULT, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-                D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_ELLIPSE, D2D1_RENDER_TARGET_PROPERTIES,
-                D2D1_ROUNDED_RECT, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-                D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget,
-                ID2D1RenderTarget,
+                D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE,
+                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+                D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+                D2D1_ELLIPSE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
+                D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1CreateFactory,
+                ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+            },
+            DirectWrite::{
+                DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+                DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
             },
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Gdi::{
-                BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect,
-                InvalidateRect, SetBkMode, SetTextColor, TextOutW, HDC, HGDIOBJ, PAINTSTRUCT,
-                TRANSPARENT,
+                BeginPaint, CreateFontIndirectW, CreatePen, CreateSolidBrush, CLEARTYPE_QUALITY,
+                DeleteObject, Ellipse, EndPaint, FillRect, FW_NORMAL, GetStockObject,
+                HOLLOW_BRUSH, InvalidateRect, LineTo, LOGFONTW, MoveToEx, PS_SOLID, Rectangle,
+                RoundRect, SelectObject, SetBkMode, SetTextColor, TextOutW, HDC, HGDIOBJ,
+                PAINTSTRUCT, TRANSPARENT,
             },
         },
         Storage::FileSystem::GetDriveTypeW,
@@ -42,6 +51,7 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
         },
         UI::{
+            Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU},
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 GetKeyState, ReleaseCapture, SetCapture, VK_ADD, VK_CONTROL, VK_ESCAPE, VK_F5,
@@ -53,17 +63,18 @@ use windows::{
                 DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
                 GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, IDC_ARROW, IDYES,
                 IsIconic, KillTimer, LoadCursorW, MB_ICONERROR,
-                MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED, MF_SEPARATOR,
-                MF_STRING, MF_POPUP, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+                MB_ICONWARNING, MB_OK, MB_YESNO, MF_DISABLED, MF_ENABLED, MF_GRAYED,
+                MF_OWNERDRAW, HMENU, MSG, MessageBoxW,
+                PostMessageW, PostQuitMessage, RegisterClassW,
                 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
                 SW_SHOWMAXIMIZED, SetTimer, SetWindowLongPtrW, ShowWindow,
                 SetWindowPos, SetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER,
                 TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
                 TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-                WM_DPICHANGED, WM_DISPLAYCHANGE, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
-                WM_TIMER, WNDCLASSW, WINDOWPLACEMENT,
+                WM_DPICHANGED, WM_DISPLAYCHANGE, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND,
+                WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
+                WM_SIZE, WM_TIMER, WNDCLASSW, WINDOWPLACEMENT,
                 WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         },
@@ -383,6 +394,8 @@ struct NativeAppState {
     panning: bool,
     mouse_hover_prev: bool,
     mouse_hover_next: bool,
+    /// 工具栏按钮悬停态（D2D 绘制高亮用）
+    toolbar_hover: Option<ToolbarAction>,
     last_cursor: POINT,
     selected_ico_frame: usize,
     gallery_mode: bool,
@@ -411,6 +424,11 @@ struct NativeAppState {
     gallery_scanned_at: Option<Instant>,
     /// 已上传 GPU 的缩略图缓存（target 重建/缩略图清空时整体清空）
     gpu_thumbs: HashMap<(PathBuf, u32), GpuThumbnail>,
+    /// DirectWrite 工厂与按 DPI 缓存的文本格式（工具栏/状态栏用 D2D 绘制）
+    dwrite_factory: IDWriteFactory,
+    button_font: Option<IDWriteTextFormat>,
+    status_font: Option<IDWriteTextFormat>,
+    font_scale: f32,
 }
 
 #[cfg(windows)]
@@ -426,6 +444,68 @@ struct PendingThumb {
 struct GpuThumbnail {
     bitmap: ID2D1Bitmap,
 }
+
+/// 菜单项图标（用 GDI 矢量线条自绘，避免依赖字体图标）。
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuIcon {
+    Open,
+    Folder,
+    Gallery,
+    Save,
+    Export,
+    Frame,
+    Theme,
+    Thumb,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    Actual,
+    RotateLeft,
+    RotateRight,
+    Recent,
+    Status,
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct MenuItemVisual {
+    label: String,
+    icon: MenuIcon,
+    enabled: bool,
+    separator: bool,
+}
+
+#[cfg(windows)]
+impl MenuItemVisual {
+    fn new(label: &str, icon: MenuIcon, enabled: bool) -> Self {
+        Self { label: label.to_string(), icon, enabled, separator: false }
+    }
+    fn separator() -> Self {
+        Self { label: String::new(), icon: MenuIcon::Status, enabled: false, separator: true }
+    }
+}
+
+#[cfg(windows)]
+struct MenuPaintState {
+    dark: bool,
+    scale: f32,
+    items: HashMap<u16, MenuItemVisual>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    // 菜单绘制发生在 TrackPopupMenu 的嵌套消息循环里，此时 NativeAppState
+    // 正被 &mut 借用，不能通过 app_state() 访问，因此用线程局部状态传递样式。
+    static MENU_PAINT: RefCell<MenuPaintState> = RefCell::new(MenuPaintState {
+        dark: true,
+        scale: 1.0,
+        items: HashMap::new(),
+    });
+}
+
+#[cfg(windows)]
+const MENU_SEP_BASE: u16 = 0x3000;
 
 #[cfg(windows)]
 pub fn run() -> Result<()> {
@@ -507,6 +587,8 @@ pub fn run() -> Result<(), String> {
 impl NativeAppState {
     fn new(settings: AppSettings) -> Result<Self> {
         let factory: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let dwrite_factory: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         Ok(Self {
             factory,
             render_target: None,
@@ -526,6 +608,7 @@ impl NativeAppState {
             panning: false,
             mouse_hover_prev: false,
             mouse_hover_next: false,
+            toolbar_hover: None,
             last_cursor: POINT::default(),
             selected_ico_frame: 0,
             gallery_mode: false,
@@ -544,6 +627,10 @@ impl NativeAppState {
             gallery_is_network: false,
             gallery_scanned_at: None,
             gpu_thumbs: HashMap::new(),
+            dwrite_factory,
+            button_font: None,
+            status_font: None,
+            font_scale: 0.0,
             settings,
         })
     }
@@ -607,11 +694,14 @@ impl NativeAppState {
             return;
         }
         if let Some(target) = &self.render_target {
-            let rect = self.render_rect(hwnd);
+            // D2D HWND target 覆盖整个客户区；EndDraw 时不会拉伸，也不需要
+            // 与 GDI 分层叠加。内容在 render() 中裁剪到 render_rect。
+            let mut client = RECT::default();
             unsafe {
+                let _ = GetClientRect(hwnd, &mut client);
                 let _ = target.Resize(&D2D_SIZE_U {
-                    width: (rect.right - rect.left).max(1) as u32,
-                    height: (rect.bottom - rect.top).max(1) as u32,
+                    width: client.right.max(1) as u32,
+                    height: client.bottom.max(1) as u32,
                 });
             }
         }
@@ -644,7 +734,10 @@ impl NativeAppState {
         if self.render_target.is_some() {
             return Ok(());
         }
-        let rect = self.render_rect(hwnd);
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut client);
+        }
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -658,9 +751,10 @@ impl NativeAppState {
         };
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
+            // 整客户区：D2D 单独负责所有像素，工具条/状态栏也在同一帧里画
             pixelSize: D2D_SIZE_U {
-                width: (rect.right - rect.left).max(1) as u32,
-                height: (rect.bottom - rect.top).max(1) as u32,
+                width: client.right.max(1) as u32,
+                height: client.bottom.max(1) as u32,
             },
             presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
@@ -996,6 +1090,16 @@ impl NativeAppState {
         rects
     }
 
+    fn toolbar_hover_at(&self, hwnd: HWND, x: i32, y: i32) -> Option<ToolbarAction> {
+        if !self.toolbar_visible {
+            return None;
+        }
+        self.toolbar_item_rects(hwnd)
+            .into_iter()
+            .find(|(_, rect)| NativeAppState::is_point_in_rect(rect, x, y))
+            .map(|(item, _)| item.action)
+    }
+
     fn handle_toolbar_click(&mut self, hwnd: HWND, x: i32, y: i32) -> bool {
         for (item, rect) in self.toolbar_item_rects(hwnd) {
             if x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom {
@@ -1077,80 +1181,6 @@ impl NativeAppState {
         }
         self.selected_ico_frame = (self.selected_ico_frame + 1) % frames.len();
         let _ = self.sync_surface_from_state(hwnd, false);
-    }
-
-    fn paint_chrome(&self, hdc: HDC, hwnd: HWND) {
-        let dpi = self.dpi(hwnd);
-        let scale = dpi / 96.0;
-
-        if self.toolbar_visible {
-            let panel = self.toolbar_rect(hwnd);
-            fill_rect(hdc, &panel, if matches!(self.settings.theme, ThemeChoice::Dark) {
-                rgb(18, 22, 28)
-            } else {
-                rgb(244, 246, 249)
-            });
-
-            for (item, rect) in self.toolbar_item_rects(hwnd) {
-                let fill = if item.enabled {
-                    if matches!(self.settings.theme, ThemeChoice::Dark) {
-                        rgb(34, 40, 49)
-                    } else {
-                        rgb(255, 255, 255)
-                    }
-                } else if matches!(self.settings.theme, ThemeChoice::Dark) {
-                    rgb(22, 26, 32)
-                } else {
-                    rgb(235, 238, 242)
-                };
-                let border = if matches!(self.settings.theme, ThemeChoice::Dark) {
-                    rgb(56, 63, 72)
-                } else {
-                    rgb(206, 212, 220)
-                };
-                fill_rect(hdc, &rect, fill);
-                frame_rect(hdc, &rect, border);
-                let text_y = rect.top
-                    + ((rect.bottom - rect.top) - (14.0 * scale).round() as i32).max(0) / 2;
-                draw_text_line(
-                    hdc,
-                    rect.left + (10.0 * scale).round() as i32,
-                    text_y,
-                    &item.label,
-                    if item.enabled {
-                        if matches!(self.settings.theme, ThemeChoice::Dark) {
-                            rgb(236, 240, 244)
-                        } else {
-                            rgb(42, 48, 58)
-                        }
-                    } else if matches!(self.settings.theme, ThemeChoice::Dark) {
-                        rgb(122, 128, 138)
-                    } else {
-                        rgb(140, 146, 156)
-                    },
-                );
-            }
-        }
-
-        if self.status_bar_visible {
-            let status = self.status_rect(hwnd);
-            fill_rect(hdc, &status, if matches!(self.settings.theme, ThemeChoice::Dark) {
-                rgb(16, 19, 24)
-            } else {
-                rgb(248, 249, 251)
-            });
-            draw_text_line(
-                hdc,
-                status.left + (12.0 * scale).round() as i32,
-                status.top + (7.0 * scale).round() as i32,
-                &self.status_text,
-                if matches!(self.settings.theme, ThemeChoice::Dark) {
-                    rgb(220, 225, 232)
-                } else {
-                    rgb(48, 54, 64)
-                },
-            );
-        }
     }
 
     fn open_dialog(&mut self, hwnd: HWND) {
@@ -2088,15 +2118,34 @@ impl NativeAppState {
         let render_w = (rect.right - rect.left).max(1) as f32;
         let render_h = (rect.bottom - rect.top).max(1) as f32;
         let theme_dark = matches!(self.settings.theme, ThemeChoice::Dark);
+        let content = d2d_rect(&rect);
+        let chrome_bg = if theme_dark {
+            d2d_color(18, 22, 28, 1.0)
+        } else {
+            d2d_color(240, 242, 246, 1.0)
+        };
+        let image_bg = background_color(self.background, theme_dark);
 
-        unsafe {
-            target.BeginDraw();
-            target.Clear(Some(&background_color(self.background, theme_dark)));
-        }
+        // 整个客户区都由同一个 D2D 目标绘制：先画内容（裁剪到 render_rect），
+        // 再在同一帧里画工具条/状态栏。这样任何局部重绘都不会擦掉 GDI 图层。
+        let draw_result = (|| -> Result<()> {
+            unsafe {
+                target.BeginDraw();
+                target.Clear(Some(&chrome_bg));
+                let brush = target.CreateSolidColorBrush(&image_bg, None)?;
+                target.FillRectangle(&content, &brush);
+                target.PushAxisAlignedClip(&content, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            let content_result = self.render_content(hwnd, &target, render_w, render_h);
+            unsafe {
+                let _ = target.PopAxisAlignedClip();
+            }
+            content_result?;
+            self.draw_chrome(&target, hwnd)
+        })();
 
         // 无论绘制是否出错，都必须执行 EndDraw；否则目标会停留在绘制状态，
         // 后续所有帧都会失败，窗口会停留在 DWM 的低精度缓存画面上。
-        let draw_result = self.render_content(hwnd, &target, render_w, render_h);
         let end_result = unsafe { target.EndDraw(None, None) };
 
         if draw_result.is_err() || end_result.is_err() {
@@ -2106,6 +2155,148 @@ impl NativeAppState {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
+        Ok(())
+    }
+
+    /// 用 D2D 绘制工具条和状态栏（与内容共用同一个 render target）。
+    fn draw_chrome(&mut self, target: &ID2D1RenderTarget, hwnd: HWND) -> Result<()> {
+        let scale = self.dpi(hwnd) / 96.0;
+        self.ensure_fonts(scale)?;
+        let dark = matches!(self.settings.theme, ThemeChoice::Dark);
+
+        unsafe {
+            if self.toolbar_visible {
+                let panel = d2d_rect(&self.toolbar_rect(hwnd));
+                let panel_color = if dark {
+                    d2d_color(18, 22, 28, 1.0)
+                } else {
+                    d2d_color(244, 246, 249, 1.0)
+                };
+                let brush = target.CreateSolidColorBrush(&panel_color, None)?;
+                target.FillRectangle(&panel, &brush);
+
+                for (item, rect) in self.toolbar_item_rects(hwnd) {
+                    let hovered = self.toolbar_hover == Some(item.action);
+                    let fill_color = if !item.enabled {
+                        if dark { d2d_color(22, 26, 32, 1.0) } else { d2d_color(235, 238, 242, 1.0) }
+                    } else if hovered {
+                        if dark { d2d_color(52, 92, 140, 1.0) } else { d2d_color(45, 110, 190, 1.0) }
+                    } else if dark {
+                        d2d_color(34, 40, 49, 1.0)
+                    } else {
+                        d2d_color(255, 255, 255, 1.0)
+                    };
+                    let rounded = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(&rect),
+                        radiusX: 7.0 * scale,
+                        radiusY: 7.0 * scale,
+                    };
+                    let fill = target.CreateSolidColorBrush(&fill_color, None)?;
+                    target.FillRoundedRectangle(&rounded, &fill);
+                    let border_color = if dark {
+                        d2d_color(56, 63, 72, 1.0)
+                    } else {
+                        d2d_color(206, 212, 220, 1.0)
+                    };
+                    let border = target.CreateSolidColorBrush(&border_color, None)?;
+                    target.DrawRoundedRectangle(&rounded, &border, 1.0, None);
+
+                    if let Some(font) = &self.button_font {
+                        let text_color = if !item.enabled {
+                            if dark { d2d_color(122, 128, 138, 1.0) } else { d2d_color(140, 146, 156, 1.0) }
+                        } else if hovered {
+                            d2d_color(255, 255, 255, 1.0)
+                        } else if dark {
+                            d2d_color(236, 240, 244, 1.0)
+                        } else {
+                            d2d_color(42, 48, 58, 1.0)
+                        };
+                        let text_brush = target.CreateSolidColorBrush(&text_color, None)?;
+                        let text_rect = D2D_RECT_F {
+                            left: rect.left as f32 + 4.0 * scale,
+                            top: rect.top as f32,
+                            right: rect.right as f32 - 4.0 * scale,
+                            bottom: rect.bottom as f32,
+                        };
+                        let label: Vec<u16> = item.label.encode_utf16().collect();
+                        target.DrawText(
+                            &label,
+                            font,
+                            &text_rect,
+                            &text_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+            }
+
+            if self.status_bar_visible {
+                let status = d2d_rect(&self.status_rect(hwnd));
+                let status_color = if dark {
+                    d2d_color(16, 19, 24, 1.0)
+                } else {
+                    d2d_color(248, 249, 251, 1.0)
+                };
+                let brush = target.CreateSolidColorBrush(&status_color, None)?;
+                target.FillRectangle(&status, &brush);
+                if let Some(font) = &self.status_font {
+                    let text_color = if dark {
+                        d2d_color(220, 225, 232, 1.0)
+                    } else {
+                        d2d_color(48, 54, 64, 1.0)
+                    };
+                    let text_brush = target.CreateSolidColorBrush(&text_color, None)?;
+                    let text_rect = D2D_RECT_F {
+                        left: status.left + 12.0 * scale,
+                        top: status.top,
+                        right: status.right - 8.0 * scale,
+                        bottom: status.bottom,
+                    };
+                    let text: Vec<u16> = self.status_text.encode_utf16().collect();
+                    target.DrawText(
+                        &text,
+                        font,
+                        &text_rect,
+                        &text_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_fonts(&mut self, scale: f32) -> Result<()> {
+        if (self.font_scale - scale).abs() < 0.01 && self.button_font.is_some() && self.status_font.is_some() {
+            return Ok(());
+        }
+        let make = |size: f32, center: bool| -> Result<IDWriteTextFormat> {
+            let format = unsafe {
+                self.dwrite_factory.CreateTextFormat(
+                    w!("Microsoft YaHei UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("zh-CN"),
+                )?
+            };
+            unsafe {
+                if center {
+                    let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                } else {
+                    let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+                let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+            Ok(format)
+        };
+        self.button_font = Some(make(13.0 * scale, true)?);
+        self.status_font = Some(make(12.0 * scale, false)?);
+        self.font_scale = scale;
         Ok(())
     }
 
@@ -2446,104 +2637,84 @@ impl NativeAppState {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let _ = AppendMenuW(menu, MF_STRING, ID_OPEN as usize, w!("打开..."));
-            let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_DIR as usize, w!("打开文件夹..."));
-            let recent = self.settings.recent_files.clone();
-            if !recent.is_empty() {
-                if let Ok(recent_menu) = CreatePopupMenu() {
-                    for (index, path) in recent.iter().take(10).enumerate() {
-                        let label = path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("?");
-                        let wide: Vec<u16> =
-                            label.encode_utf16().chain(std::iter::once(0)).collect();
-                        let _ = AppendMenuW(
-                            recent_menu,
-                            MF_STRING,
-                            (ID_RECENT_BASE + index as u16) as usize,
-                            PCWSTR(wide.as_ptr()),
-                        );
-                    }
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_POPUP,
-                        recent_menu.0 as usize,
-                        w!("最近文件"),
-                    );
-                }
-            }
-            let _ = AppendMenuW(
-                menu,
-                if self.gallery_dir.is_some() || !self.gallery_entries.is_empty() {
-                    MF_STRING
-                } else {
-                    MF_STRING | MF_GRAYED
-                },
-                ID_GALLERY as usize,
-                if self.gallery_mode {
-                    w!("查看图片")
-                } else {
-                    w!("返回画廊")
-                },
-            );
-            let _ = AppendMenuW(
-                menu,
-                if self.file_state.is_some() { MF_STRING } else { MF_STRING | MF_GRAYED },
-                ID_SAVE_AS as usize,
-                w!("另存为..."),
-            );
-            let _ = AppendMenuW(
-                menu,
-                if self.file_state.is_some() { MF_STRING } else { MF_STRING | MF_GRAYED },
-                ID_EXPORT_ICO as usize,
-                w!("导出 ICO（16/32/48/256）..."),
-            );
-            let _ = AppendMenuW(
-                menu,
-                if self.file_state.is_some() { MF_STRING } else { MF_STRING | MF_GRAYED },
-                ID_EXPORT_ICO_ALL as usize,
-                w!("导出 ICO（全部尺寸）..."),
-            );
+            let mut visuals: HashMap<u16, MenuItemVisual> = HashMap::new();
+            let mut sep = 0u16;
+            let mut add_sep = |visuals: &mut HashMap<u16, MenuItemVisual>| {
+                let id = MENU_SEP_BASE + sep;
+                sep += 1;
+                append_owned_menu_item(menu, id, MenuItemVisual::separator(), visuals);
+            };
+            let add = |id: u16, label: &str, icon: MenuIcon, enabled: bool, visuals: &mut HashMap<u16, MenuItemVisual>| {
+                append_owned_menu_item(menu, id, MenuItemVisual::new(label, icon, enabled), visuals);
+            };
+
+            let has_file = self.file_state.is_some();
+            let has_gallery = self.gallery_dir.is_some() || !self.gallery_entries.is_empty();
             let is_ico = self
                 .file_state
                 .as_ref()
                 .map(|state| matches!(state.cache, FileCache::Ico(_)))
                 .unwrap_or(false);
-            let _ = AppendMenuW(
-                menu,
-                if is_ico { MF_STRING } else { MF_STRING | MF_GRAYED },
-                ID_PREV_FRAME as usize,
-                w!("上一帧"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                if is_ico { MF_STRING } else { MF_STRING | MF_GRAYED },
-                ID_NEXT_FRAME as usize,
-                w!("下一帧"),
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, ID_THUMB_SIZE as usize, w!("切换缩略图尺寸"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_ZOOM_IN as usize, w!("放大"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_ZOOM_OUT as usize, w!("缩小"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_FIT as usize, w!("适应窗口"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_ACTUAL as usize, w!("实际大小"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            // rotate_cw/rotate_ccw 只处理 FileCache::Bitmap，其它格式点了也不会生效
             let can_rotate = self
                 .file_state
                 .as_ref()
                 .map(|state| matches!(state.cache, FileCache::Bitmap(_)))
                 .unwrap_or(false);
-            let rotate_flag = if can_rotate { MF_STRING } else { MF_STRING | MF_GRAYED };
-            let _ = AppendMenuW(menu, rotate_flag, ID_ROTATE_LEFT as usize, w!("向左旋转"));
-            let _ = AppendMenuW(menu, rotate_flag, ID_ROTATE_RIGHT as usize, w!("向右旋转"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, ID_THEME as usize, w!("切换主题"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_TOGGLE_TOOLBAR as usize, w!("显示/隐藏工具栏"));
-            if !self.status_bar_visible {
-                let _ = AppendMenuW(menu, MF_STRING, ID_TOGGLE_STATUS_BAR as usize, w!("显示信息栏"));
+
+            add(ID_OPEN, "打开...", MenuIcon::Open, true, &mut visuals);
+            add(ID_OPEN_DIR, "打开文件夹...", MenuIcon::Folder, true, &mut visuals);
+            add_sep(&mut visuals);
+
+            // 最近文件直接平铺在菜单里，保持同一套自绘样式（最多 5 项）
+            for (index, path) in self.settings.recent_files.iter().take(5).enumerate() {
+                let label = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                add(
+                    ID_RECENT_BASE + index as u16,
+                    label,
+                    MenuIcon::Recent,
+                    true,
+                    &mut visuals,
+                );
             }
+            if !self.settings.recent_files.is_empty() {
+                add_sep(&mut visuals);
+            }
+
+            add(
+                ID_GALLERY,
+                if self.gallery_mode { "查看图片" } else { "返回画廊" },
+                MenuIcon::Gallery,
+                has_gallery,
+                &mut visuals,
+            );
+            add(ID_SAVE_AS, "另存为...", MenuIcon::Save, has_file, &mut visuals);
+            add(ID_EXPORT_ICO, "导出 ICO（16/32/48/256）...", MenuIcon::Export, has_file, &mut visuals);
+            add(ID_EXPORT_ICO_ALL, "导出 ICO（全部尺寸）...", MenuIcon::Export, has_file, &mut visuals);
+            add(ID_PREV_FRAME, "上一帧", MenuIcon::Frame, is_ico, &mut visuals);
+            add(ID_NEXT_FRAME, "下一帧", MenuIcon::Frame, is_ico, &mut visuals);
+            add_sep(&mut visuals);
+
+            add(ID_THUMB_SIZE, "切换缩略图尺寸", MenuIcon::Thumb, true, &mut visuals);
+            add(ID_ZOOM_IN, "放大", MenuIcon::ZoomIn, true, &mut visuals);
+            add(ID_ZOOM_OUT, "缩小", MenuIcon::ZoomOut, true, &mut visuals);
+            add(ID_FIT, "适应窗口", MenuIcon::Fit, true, &mut visuals);
+            add(ID_ACTUAL, "实际大小", MenuIcon::Actual, true, &mut visuals);
+            add_sep(&mut visuals);
+
+            add(ID_ROTATE_LEFT, "向左旋转", MenuIcon::RotateLeft, can_rotate, &mut visuals);
+            add(ID_ROTATE_RIGHT, "向右旋转", MenuIcon::RotateRight, can_rotate, &mut visuals);
+            add_sep(&mut visuals);
+
+            add(ID_THEME, "切换主题", MenuIcon::Theme, true, &mut visuals);
+            add(ID_TOGGLE_TOOLBAR, "显示/隐藏工具栏", MenuIcon::Status, true, &mut visuals);
+            add(ID_TOGGLE_STATUS_BAR, "显示信息栏", MenuIcon::Status, true, &mut visuals);
+
+            MENU_PAINT.with(|cell| {
+                let mut paint = cell.borrow_mut();
+                paint.dark = matches!(self.settings.theme, ThemeChoice::Dark);
+                paint.scale = self.dpi(hwnd) / 96.0;
+                paint.items = visuals;
+            });
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -2559,6 +2730,7 @@ impl NativeAppState {
                 None,
             );
             let _ = DestroyMenu(menu);
+            MENU_PAINT.with(|cell| cell.borrow_mut().items.clear());
             if command.0 != 0 {
                 self.handle_command(hwnd, command.0 as u16);
             }
@@ -2570,16 +2742,20 @@ impl NativeAppState {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let _ = AppendMenuW(
+            let mut visuals = HashMap::new();
+            let label = if self.status_bar_visible { "隐藏信息栏" } else { "显示信息栏" };
+            append_owned_menu_item(
                 menu,
-                MF_STRING,
-                ID_TOGGLE_STATUS_BAR as usize,
-                if self.status_bar_visible {
-                    w!("隐藏信息栏")
-                } else {
-                    w!("显示信息栏")
-                },
+                ID_TOGGLE_STATUS_BAR,
+                MenuItemVisual::new(label, MenuIcon::Status, true),
+                &mut visuals,
             );
+            MENU_PAINT.with(|cell| {
+                let mut paint = cell.borrow_mut();
+                paint.dark = matches!(self.settings.theme, ThemeChoice::Dark);
+                paint.scale = self.dpi(hwnd) / 96.0;
+                paint.items = visuals;
+            });
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -2593,6 +2769,7 @@ impl NativeAppState {
                 None,
             );
             let _ = DestroyMenu(menu);
+            MENU_PAINT.with(|cell| cell.borrow_mut().items.clear());
             if command.0 != 0 {
                 self.handle_command(hwnd, command.0 as u16);
             }
@@ -2879,6 +3056,22 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_MEASUREITEM => {
+            // 自绘右键菜单的尺寸由线程局部的菜单样式提供；这里不能借用
+            // NativeAppState（TrackPopupMenu 期间它正被 &mut 借用）。
+            if wparam.0 == ODT_MENU.0 as usize && !lparam.0 != 0 {
+                let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+                measure_menu_item(item);
+            }
+            LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            if wparam.0 == ODT_MENU.0 as usize && !lparam.0 != 0 {
+                let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                draw_menu_item(item);
+            }
+            LRESULT(0)
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_LBUTTONDOWN => {
             let Some(mut state) = app_state(hwnd) else {
@@ -2909,6 +3102,11 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
             let x = (lparam.0 as i16) as i32;
             let y = ((lparam.0 >> 16) as i16) as i32;
             state.update_nav_hover(hwnd, x, y);
+            let toolbar_hover = state.toolbar_hover_at(hwnd, x, y);
+            if state.toolbar_hover != toolbar_hover {
+                state.toolbar_hover = toolbar_hover;
+                state.invalidate_all(hwnd);
+            }
 
             if state.panning {
                 let pt = POINT { x, y };
@@ -3058,7 +3256,7 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
-                state.paint_chrome(paint.hdc, hwnd);
+                // 工具条/状态栏已在 render() 中用 D2D 绘制，不再需要 GDI 叠加。
             }
             let _ = EndPaint(hwnd, &paint);
             LRESULT(0)
@@ -3101,35 +3299,298 @@ unsafe fn app_state(hwnd: HWND) -> Option<RefMut<'static, NativeAppState>> {
 }
 
 #[cfg(windows)]
-fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
-    COLORREF(red as u32 | ((green as u32) << 8) | ((blue as u32) << 16))
-}
-
-#[cfg(windows)]
-fn fill_rect(hdc: HDC, rect: &RECT, color: COLORREF) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let _ = FillRect(hdc, rect, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+fn d2d_rect(rect: &RECT) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: rect.left as f32,
+        top: rect.top as f32,
+        right: rect.right as f32,
+        bottom: rect.bottom as f32,
     }
 }
 
 #[cfg(windows)]
-fn frame_rect(hdc: HDC, rect: &RECT, color: COLORREF) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let _ = FrameRect(hdc, rect, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+fn d2d_color(red: u8, green: u8, blue: u8, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: red as f32 / 255.0,
+        g: green as f32 / 255.0,
+        b: blue as f32 / 255.0,
+        a: alpha,
     }
 }
 
 #[cfg(windows)]
-fn draw_text_line(hdc: HDC, x: i32, y: i32, text: &str, color: COLORREF) {
-    let utf16: Vec<u16> = text.encode_utf16().collect();
-    unsafe {
-        let _ = SetBkMode(hdc, TRANSPARENT);
-        let _ = SetTextColor(hdc, color);
-        let _ = TextOutW(hdc, x, y, &utf16);
+fn gdi_color(color: D2D1_COLOR_F) -> COLORREF {
+    COLORREF(
+        ((color.r * 255.0) as u32)
+            | (((color.g * 255.0) as u32) << 8)
+            | (((color.b * 255.0) as u32) << 16),
+    )
+}
+
+#[cfg(windows)]
+unsafe fn append_owned_menu_item(
+    menu: HMENU,
+    id: u16,
+    visual: MenuItemVisual,
+    visuals: &mut HashMap<u16, MenuItemVisual>,
+) {
+    let flags = if visual.separator {
+        MF_OWNERDRAW | MF_DISABLED | MF_GRAYED
+    } else if visual.enabled {
+        MF_OWNERDRAW | MF_ENABLED
+    } else {
+        MF_OWNERDRAW | MF_GRAYED
+    };
+    let _ = AppendMenuW(menu, flags, id as usize, PCWSTR::null());
+    visuals.insert(id, visual);
+}
+
+/// 处理 WM_MEASUREITEM：给自绘菜单项统一尺寸。
+#[cfg(windows)]
+unsafe fn measure_menu_item(item: &mut MEASUREITEMSTRUCT) {
+    let (separator, scale) = MENU_PAINT.with(|cell| {
+        let paint = cell.borrow();
+        (
+            paint.items.get(&(item.itemID as u16)).map(|v| v.separator).unwrap_or(false),
+            paint.scale,
+        )
+    });
+    item.itemWidth = (236.0 * scale).round() as u32;
+    item.itemHeight = if separator {
+        (9.0 * scale).round() as u32
+    } else {
+        (32.0 * scale).round() as u32
+    };
+}
+
+/// 处理 WM_DRAWITEM：主题化背景、圆角高亮、矢量图标与文本。
+#[cfg(windows)]
+unsafe fn draw_menu_item(item: &DRAWITEMSTRUCT) {
+    let (visual, dark, scale) = MENU_PAINT.with(|cell| {
+        let paint = cell.borrow();
+        (
+            paint.items.get(&(item.itemID as u16)).cloned(),
+            paint.dark,
+            paint.scale,
+        )
+    });
+    let Some(visual) = visual else { return; };
+    let hdc = item.hDC;
+    let rect = &item.rcItem;
+
+    let menu_bg = if dark {
+        d2d_color(30, 34, 42, 1.0)
+    } else {
+        d2d_color(255, 255, 255, 1.0)
+    };
+    let brush = CreateSolidBrush(gdi_color(menu_bg));
+    FillRect(hdc, rect, brush);
+    let _ = DeleteObject(HGDIOBJ(brush.0));
+
+    if visual.separator {
+        let line = if dark {
+            d2d_color(62, 68, 78, 1.0)
+        } else {
+            d2d_color(222, 226, 232, 1.0)
+        };
+        let line_brush = CreateSolidBrush(gdi_color(line));
+        let mid = (rect.top + rect.bottom) / 2;
+        let line_rect = RECT {
+            left: rect.left + (12.0 * scale).round() as i32,
+            top: mid,
+            right: rect.right - (12.0 * scale).round() as i32,
+            bottom: mid + 1,
+        };
+        FillRect(hdc, &line_rect, line_brush);
+        let _ = DeleteObject(HGDIOBJ(line_brush.0));
+        return;
+    }
+
+    let selected = (item.itemState.0 & ODS_SELECTED.0) != 0;
+    if selected {
+        let accent = if dark {
+            d2d_color(52, 92, 140, 1.0)
+        } else {
+            d2d_color(45, 110, 190, 1.0)
+        };
+        let highlight = CreateSolidBrush(gdi_color(accent));
+        let old = SelectObject(hdc, HGDIOBJ(highlight.0));
+        let radius = (8.0 * scale).round() as i32;
+        let _ = RoundRect(
+            hdc,
+            rect.left + 3,
+            rect.top + 2,
+            rect.right - 3,
+            rect.bottom - 2,
+            radius,
+            radius,
+        );
+        let _ = SelectObject(hdc, old);
+        let _ = DeleteObject(HGDIOBJ(highlight.0));
+    }
+
+    let text_color = if !visual.enabled {
+        if dark { d2d_color(120, 126, 136, 1.0) } else { d2d_color(150, 156, 164, 1.0) }
+    } else if selected {
+        d2d_color(255, 255, 255, 1.0)
+    } else if dark {
+        d2d_color(232, 236, 242, 1.0)
+    } else {
+        d2d_color(36, 42, 52, 1.0)
+    };
+    let icon_color = if selected {
+        d2d_color(255, 255, 255, 1.0)
+    } else if dark {
+        d2d_color(150, 176, 208, 1.0)
+    } else {
+        d2d_color(60, 110, 170, 1.0)
+    };
+
+    let icon_size = (18.0 * scale).round() as i32;
+    let icon_x = rect.left + (12.0 * scale).round() as i32;
+    let icon_y = rect.top + ((rect.bottom - rect.top) - icon_size) / 2;
+    let pen = CreatePen(PS_SOLID, (1.4 * scale).max(1.0) as i32, gdi_color(icon_color));
+    let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+    let hollow = GetStockObject(HOLLOW_BRUSH);
+    let old_brush = SelectObject(hdc, hollow);
+    draw_menu_icon(hdc, visual.icon, icon_x, icon_y, icon_size);
+    let _ = SelectObject(hdc, old_brush);
+    let _ = SelectObject(hdc, old_pen);
+    let _ = DeleteObject(HGDIOBJ(pen.0));
+
+    let height = (13.0 * scale).round() as i32;
+    let mut font = LOGFONTW::default();
+    font.lfHeight = -height;
+    font.lfWeight = FW_NORMAL.0 as i32;
+    font.lfQuality = CLEARTYPE_QUALITY;
+    let face = "Microsoft YaHei UI";
+    for (slot, unit) in font.lfFaceName.iter_mut().zip(face.encode_utf16()) {
+        *slot = unit;
+    }
+    let font_handle = CreateFontIndirectW(&font);
+    let old_font = SelectObject(hdc, HGDIOBJ(font_handle.0));
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let _ = SetTextColor(hdc, gdi_color(text_color));
+    let text: Vec<u16> = visual.label.encode_utf16().collect();
+    let text_x = icon_x + icon_size + (10.0 * scale).round() as i32;
+    let text_y = rect.top + ((rect.bottom - rect.top) - height) / 2 - (2.0 * scale).round() as i32;
+    let _ = TextOutW(hdc, text_x, text_y, &text);
+    let _ = SelectObject(hdc, old_font);
+    let _ = DeleteObject(HGDIOBJ(font_handle.0));
+}
+
+/// 在 16x16 虚拟网格上用线条画单色图标。
+#[cfg(windows)]
+unsafe fn draw_menu_icon(hdc: HDC, icon: MenuIcon, x: i32, y: i32, size: i32) {
+    let unit = size as f32 / 16.0;
+    let px = |v: f32| x + (v * unit).round() as i32;
+    let py = |v: f32| y + (v * unit).round() as i32;
+    macro_rules! line {
+        ($x1:expr, $y1:expr, $x2:expr, $y2:expr) => {
+            let _ = MoveToEx(hdc, px($x1), py($y1), None);
+            let _ = LineTo(hdc, px($x2), py($y2));
+        };
+    }
+    macro_rules! rect {
+        ($l:expr, $t:expr, $r:expr, $b:expr) => {
+            let _ = Rectangle(hdc, px($l), py($t), px($r), py($b));
+        };
+    }
+    macro_rules! ellipse {
+        ($l:expr, $t:expr, $r:expr, $b:expr) => {
+            let _ = Ellipse(hdc, px($l), py($t), px($r), py($b));
+        };
+    }
+    match icon {
+        MenuIcon::Open | MenuIcon::Folder => {
+            rect!(1.0, 4.0, 15.0, 13.5);
+            line!(1.0, 4.0, 5.5, 4.0);
+            line!(5.5, 4.0, 7.0, 2.0);
+            line!(7.0, 2.0, 10.5, 2.0);
+            line!(10.5, 2.0, 11.5, 4.0);
+        }
+        MenuIcon::Gallery => {
+            rect!(1.0, 1.0, 7.0, 7.0);
+            rect!(9.0, 1.0, 15.0, 7.0);
+            rect!(1.0, 9.0, 7.0, 15.0);
+            rect!(9.0, 9.0, 15.0, 15.0);
+        }
+        MenuIcon::Save => {
+            rect!(2.0, 2.0, 14.0, 14.0);
+            rect!(5.0, 2.0, 11.0, 7.0);
+            rect!(4.0, 9.0, 12.0, 14.0);
+        }
+        MenuIcon::Export => {
+            line!(8.0, 1.5, 8.0, 10.0);
+            line!(8.0, 1.5, 4.5, 5.0);
+            line!(8.0, 1.5, 11.5, 5.0);
+            line!(2.0, 11.0, 2.0, 14.5);
+            line!(14.0, 11.0, 14.0, 14.5);
+            line!(2.0, 14.5, 14.0, 14.5);
+        }
+        MenuIcon::Frame => {
+            rect!(1.0, 4.0, 11.0, 12.0);
+            rect!(5.0, 2.0, 15.0, 10.0);
+        }
+        MenuIcon::Theme => {
+            ellipse!(4.0, 4.0, 12.0, 12.0);
+            for (x1, y1, x2, y2) in [(8.0, 0.5, 8.0, 2.5), (8.0, 13.5, 8.0, 15.5),
+                                     (0.5, 8.0, 2.5, 8.0), (13.5, 8.0, 15.5, 8.0),
+                                     (2.5, 2.5, 4.0, 4.0), (12.0, 12.0, 13.5, 13.5),
+                                     (13.5, 2.5, 12.0, 4.0), (4.0, 12.0, 2.5, 13.5)] {
+                line!(x1, y1, x2, y2);
+            }
+        }
+        MenuIcon::Thumb => {
+            rect!(1.5, 3.0, 14.5, 13.0);
+            line!(1.5, 6.0, 14.5, 6.0);
+            line!(6.0, 6.0, 6.0, 13.0);
+        }
+        MenuIcon::ZoomIn | MenuIcon::ZoomOut => {
+            ellipse!(2.0, 2.0, 11.0, 11.0);
+            line!(11.0, 11.0, 15.0, 15.0);
+            line!(4.0, 6.5, 9.0, 6.5);
+            if icon == MenuIcon::ZoomIn {
+                line!(6.5, 4.0, 6.5, 9.0);
+            }
+        }
+        MenuIcon::Fit => {
+            line!(1.0, 5.0, 1.0, 1.0);
+            line!(1.0, 1.0, 5.0, 1.0);
+            line!(11.0, 1.0, 15.0, 1.0);
+            line!(15.0, 1.0, 15.0, 5.0);
+            line!(1.0, 11.0, 1.0, 15.0);
+            line!(1.0, 15.0, 5.0, 15.0);
+            line!(11.0, 15.0, 15.0, 15.0);
+            line!(15.0, 11.0, 15.0, 15.0);
+        }
+        MenuIcon::Actual => {
+            rect!(1.0, 3.0, 15.0, 13.0);
+            line!(6.0, 6.0, 6.0, 10.0);
+            line!(11.0, 6.0, 11.0, 10.0);
+        }
+        MenuIcon::RotateLeft | MenuIcon::RotateRight => {
+            let mirror = icon == MenuIcon::RotateRight;
+            let ax = if mirror { 14.0 } else { 2.0 };
+            let bx = if mirror { 2.0 } else { 14.0 };
+            line!(ax, 4.0, ax, 9.0);
+            line!(ax, 9.0, ax + if mirror { -4.0 } else { 4.0 }, 9.0);
+            line!(ax, 4.0, 8.0, 2.0);
+            line!(8.0, 2.0, bx, 5.0);
+            line!(bx, 5.0, 8.0, 9.0);
+            line!(8.0, 9.0, ax, 12.0);
+            line!(ax, 12.0, ax, 14.0);
+        }
+        MenuIcon::Recent => {
+            ellipse!(2.0, 2.0, 14.0, 14.0);
+            line!(8.0, 4.5, 8.0, 8.0);
+            line!(8.0, 8.0, 11.0, 10.0);
+        }
+        MenuIcon::Status => {
+            line!(2.0, 4.0, 14.0, 4.0);
+            line!(2.0, 8.0, 10.0, 8.0);
+            line!(2.0, 12.0, 14.0, 12.0);
+        }
     }
 }
 
