@@ -1,0 +1,11 @@
+# Rust build output
+/target/
+
+# Logs and local benchmark output
+**/*.log
+bench_out.png
+
+# Temp files / editor / OS junk
+*.tmp
+.DS_Store
+Thumbs.db

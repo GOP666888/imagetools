@@ -1,0 +1,77 @@
+[package]
+name    = "imageviewer"
+version = "0.1.0"
+edition = "2021"
+
+# ── 依赖策略 ─────────────────────────────────────────────────────────
+# 只保留组织/大型社区维护或事实标准库：
+#   image (image-rs)、usvg/resvg (Linebender)、windows (Microsoft)、
+#   serde/serde_json (serde-rs)。
+# 个人维护的小库（infer/xmltree/directories/rfd/winresource）已由标准库、
+# Windows API 或本仓库内实现替代；bytes/tokio 为未使用依赖，已删除。
+# 详见 DOCS/ 的“依赖治理”章节。
+
+[dependencies]
+# ── 图像解码 / 编码（image-rs 组织）──────────────────────────────────
+# 说明：GIF 只解码首帧显示（不做动画播放）；编码仍只提供 PNG/JPEG/BMP。
+image = { version = "0.25", default-features = false, features = [
+    "jpeg", "png", "bmp", "ico", "webp", "gif",
+] }
+
+# ── SVG 解析与渲染（Linebender 组织）─────────────────────────────────
+usvg  = "0.47"
+resvg = "0.47"
+
+# ── ICO 多帧读取 ─────────────────────────────────────────────────────
+# 使用 Windows WIC（微软系统组件），不再依赖 ico crate。
+
+# ── 设置持久化（serde-rs）────────────────────────────────────────────
+serde      = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+
+# ── Windows API（Microsoft 官方）─────────────────────────────────────
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Foundation_Numerics",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+
+# Direct2D 0.62 的几何类型来自 Microsoft 的 windows-numerics（Vector2 等）
+windows-numerics = "0.3"
+
+# ── 构建依赖（Tauri 组织；替代个人维护的 winresource）────────────────
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"
+
+# ── 测试辅助 ─────────────────────────────────────────────────────────
+[dev-dependencies]
+tempfile = "3"
+
+# ── 构建优化 ─────────────────────────────────────────────────────────
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+codegen-units = 1
+strip         = true
+# 保持默认 panic = "unwind"；窗口过程另有 catch_unwind 兜底。
+
+[profile.dev]
+opt-level = 1
