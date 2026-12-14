@@ -3059,16 +3059,22 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
         WM_MEASUREITEM => {
             // 自绘右键菜单的尺寸由线程局部的菜单样式提供；这里不能借用
             // NativeAppState（TrackPopupMenu 期间它正被 &mut 借用）。
-            if wparam.0 == ODT_MENU.0 as usize && !lparam.0 != 0 {
+            // 注意：TrackPopupMenu 发出的该消息 wParam 实测为 0，不能依赖它
+            // 判断控件类型，必须直接读 MEASUREITEMSTRUCT.CtlType。
+            if lparam.0 != 0 {
                 let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
-                measure_menu_item(item);
+                if item.CtlType == ODT_MENU {
+                    measure_menu_item(item);
+                }
             }
             LRESULT(0)
         }
         WM_DRAWITEM => {
-            if wparam.0 == ODT_MENU.0 as usize && !lparam.0 != 0 {
+            if lparam.0 != 0 {
                 let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
-                draw_menu_item(item);
+                if item.CtlType == ODT_MENU {
+                    draw_menu_item(item);
+                }
             }
             LRESULT(0)
         }

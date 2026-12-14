@@ -321,3 +321,13 @@ self.thumb_in_flight.remove(&(path.clone(), size)); // 对任何 outcome 都执�
 7. `Cargo.toml` 新增 `Win32_Graphics_DirectWrite` 与 `Win32_UI_Controls` 特性。
 
 **验证**：`cargo check --all-targets` 无警告；`cargo build` 链接成功；`cargo test --lib` 57 项全部通过。
+
+### 8.1 后续修复：自绘菜单无法显示
+
+**现象**：右键菜单完全没有出现。
+
+**根因**：`WM_MEASUREITEM` / `WM_DRAWITEM` 处理器用 `wparam == ODT_MENU` 判断消息来源。实际运行验证（临时日志，已移除）发现 `TrackPopupMenu` 发出的这两个消息 `wParam = 0`，判断恒为假，导致 `MEASUREITEMSTRUCT` 的宽高从未被填写（保持 0），菜单项尺寸为零，菜单窗口不可见；同时 `WM_DRAWITEM` 也不会自绘。此外 `lparam` 空指针判断被误写成 `!lparam.0 != 0`。
+
+**修复**：改为直接检查结构体中的 `CtlType == ODT_MENU`，并修正 `lparam.0 != 0` 判断。重新构建后实际右键截图确认菜单正常显示（含图标、主题背景、最近文件、置灰项）。
+
+**验证**：`cargo check --all-targets` 无警告；`cargo test --lib` 57 项全部通过。
